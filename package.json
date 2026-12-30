@@ -1,0 +1,28 @@
+{
+  "name": "obsidian-plain-search",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A literal-first search sidebar for Markdown notes on desktop and mobile.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types --test test/*.test.ts",
+    "build": "node scripts/build.mjs",
+    "check": "npm run typecheck && npm test && npm run build",
+    "test:browser": "node test/browser.mjs",
+    "format": "prettier --write .",
+    "lint": "prettier --check ."
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "esbuild": "0.28.2",
+    "obsidian": "1.16.0",
+    "playwright": "1.66.1",
+    "prettier": "3.10.3",
+    "typescript": "5.9.3"
+  }
+}
