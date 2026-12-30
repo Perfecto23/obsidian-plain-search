@@ -1,8 +1,17 @@
 # Plain Search
 
-Find a phrase in your Obsidian notes. Type `blue sky` to find those two words together, including the space. Click a highlighted excerpt to jump to its line.
+[![Check](https://github.com/Perfecto23/obsidian-plain-search/actions/workflows/check.yml/badge.svg?branch=main)](https://github.com/Perfecto23/obsidian-plain-search/actions/workflows/check.yml) [![Release](https://img.shields.io/github/v/release/Perfecto23/obsidian-plain-search)](https://github.com/Perfecto23/obsidian-plain-search/releases/latest) [![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-[中文说明](README.zh-CN.md) · [Development and testing](CONTRIBUTING.md)
+**VS Code-style search for Obsidian on desktop and mobile.** Type `blue hour` to find those two words together, including the space. Click a highlighted excerpt to jump straight to the match. Search runs locally without a separate index.
+
+[Download the plugin](https://github.com/Perfecto23/obsidian-plain-search/releases/latest/download/plain-search.zip) · [中文说明](README.zh-CN.md) · [Development and testing](CONTRIBUTING.md)
+
+<p>
+  <img width="48%" src="docs/desktop.png" alt="Desktop search for blue hour with results grouped by file">
+  <img width="48%" src="docs/mobile.png" alt="Mobile sidebar with Chinese results and highlighted text">
+</p>
+
+_Desktop and mobile layouts rendered in the browser test host with sample notes._
 
 ## Search
 
@@ -24,7 +33,7 @@ On a phone, use the ribbon menu or the command palette. Tap a result to close th
 
 ## Install
 
-Requires Obsidian 1.8.7 or later on desktop or mobile. For a manual install, take the three files from [a build](CONTRIBUTING.md) and put them together in the active vault configuration folder.
+Requires Obsidian 1.8.7 or later on desktop or mobile. [Download plain-search.zip](https://github.com/Perfecto23/obsidian-plain-search/releases/latest/download/plain-search.zip), extract it and move the entire `plain-search` folder into the active vault's plugins directory. The [release page](https://github.com/Perfecto23/obsidian-plain-search/releases/latest) also has the individual files and SHA-256 checksums.
 
 ```text
 .obsidian/plugins/plain-search/

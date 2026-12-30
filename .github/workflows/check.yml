@@ -19,8 +19,15 @@ jobs:
       - run: npm run check
       - run: npx playwright install --with-deps chromium webkit
       - run: npm run test:browser
+      - run: python3 scripts/package.py
+      - name: Verify packaged files
+        run: |
+          version=$(node -p "require('./manifest.json').version")
+          cd "releases/$version"
+          sha256sum -c SHA256SUMS
+          unzip -t plain-search.zip
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: plain-search
-          path: dist/
+          path: releases/*/*
           if-no-files-found: error

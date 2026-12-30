@@ -31,3 +31,5 @@ For a bug report, include the app and OS versions, query, expected position and 
 ## Packaging
 
 Keep the version in `package.json`, its lockfile and `manifest.json` aligned. Map the new version to the minimum supported app version in `versions.json`. Run the checks in a clean checkout. In a disposable vault verify installation, updates, disabling and re-enabling, keyboard shortcuts, editor and reading mode, and opening the drawer by touch. Package only the three build outputs. Keep screenshots, search history and vault configuration out of release files.
+
+Run `python3 scripts/package.py` after building to create the release files in `releases/<version>/`. The archive uses fixed timestamps and uncompressed entries so identical outputs produce identical bytes. From that directory, run `shasum -a 256 -c SHA256SUMS` and check that extracting `plain-search.zip` produces a single plugin directory. Use a tag matching the manifest version exactly, without a leading `v`. Attach the ZIP, three raw files and `SHA256SUMS` to the release.

@@ -1,0 +1,32 @@
+name: Bug report
+description: Report a reproducible search, rendering or navigation problem.
+body:
+  - type: markdown
+    attributes:
+      value: Use invented note text. Please remove personal data and private paths from screenshots and logs.
+  - type: input
+    id: environment
+    attributes:
+      label: Obsidian, plugin and operating system versions
+      placeholder: Obsidian version, Plain Search version, OS and device
+    validations:
+      required: true
+  - type: textarea
+    id: inputs
+    attributes:
+      label: Minimal note text and query
+      description: Preserve spaces and punctuation. Include active toggles and path filters.
+      render: text
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include the note mode and whether you used the mouse, keyboard or touch.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Expected and actual results
+    validations:
+      required: true

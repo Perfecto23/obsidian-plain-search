@@ -2,6 +2,15 @@
 
 在 Obsidian 里输入 `蓝色 天空`，只找中间有一个空格的这段原文。符号、连续空格也照原样搜索。桌面和手机使用同一个插件。
 
+[下载插件](https://github.com/Perfecto23/obsidian-plain-search/releases/latest/download/plain-search.zip) · [版本与校验值](https://github.com/Perfecto23/obsidian-plain-search/releases/latest) · [English](README.md)
+
+<p>
+  <img width="48%" src="docs/desktop.png" alt="桌面端按文件分组显示结果">
+  <img width="48%" src="docs/mobile.png" alt="手机端高亮显示中文原文与行号">
+</p>
+
+以上为插件在浏览器测试环境中用示例笔记渲染的桌面和手机布局。
+
 ## 怎么用
 
 从工具栏或命令面板打开 **Plain Search → 打开原文搜索**。左侧按笔记分组，最近修改的排在前面。每组有路径、匹配次数和带行号的原文。点文件名折叠，点原文跳转。编辑模式会选中文字，阅读模式会跳到对应行。
@@ -15,7 +24,7 @@
 
 ## 安装和卸载
 
-需要 Obsidian 1.8.7 或更高版本。把构建好的 `main.js`、`manifest.json` 和 `styles.css` 一起放进库的 `.obsidian/plugins/plain-search/`，重启 Obsidian，在第三方插件中启用。若手机单独使用配置目录，在该目录的 `plugins/plain-search/` 下放同一套文件并启用。停用后移除插件目录即可卸载。
+需要 Obsidian 1.8.7 或更高版本。解压 `plain-search.zip`，把内含 `main.js`、`manifest.json` 和 `styles.css` 的整个 `plain-search` 文件夹放进库的 `.obsidian/plugins/`，重启 Obsidian，在第三方插件中启用。若手机单独使用配置目录，在该目录的 `plugins/plain-search/` 下放同一套文件并启用。停用后移除插件目录即可卸载。
 
 ## 会搜到什么
 
