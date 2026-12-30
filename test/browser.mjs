@@ -63,7 +63,13 @@ function installHost(mobile) {
         window.selectionRange = [from, to];
       },
       scrollIntoView() {},
-      getLine: (line) => this.file.text.split("\n")[line],
+      getValue: () => this.draft ?? this.file.text,
+      getRange: (from, to) => {
+        const lines = this.editor.getValue().split(/\r\n?|\n/);
+        const offset = ({ line, ch }) =>
+          lines.slice(0, line).reduce((n, row) => n + row.length + 1, ch);
+        return lines.join("\n").slice(offset(from), offset(to));
+      },
     };
   }
   window.module = { exports: {} };
@@ -88,6 +94,7 @@ function installHost(mobile) {
   const editorLeaf = {
     view: new MarkdownView(),
     async openFile(file) {
+      if (this.view.file !== file) delete this.view.draft;
       this.view.file = file;
       window.opened = file.path;
     },
@@ -98,6 +105,19 @@ function installHost(mobile) {
     vault: {
       on(name, cb) {
         listeners[name] = cb;
+      },
+      create(path, text) {
+        const file = new TFile(path, text);
+        files.push(file);
+        listeners.create(file);
+      },
+      modify(file, text) {
+        file.text = text;
+        listeners.modify(file);
+      },
+      remove(file) {
+        files.splice(files.indexOf(file), 1);
+        listeners.delete(file);
       },
       rename(file, path) {
         const prev = file.path;
@@ -111,7 +131,24 @@ function installHost(mobile) {
         return file.text;
       },
     },
-    workspace: { getLeaf: () => editorLeaf, leftSplit: { collapse() {} } },
+    workspace: {
+      on(name, cb) {
+        listeners[name] = cb;
+      },
+      getLeavesOfType() {
+        if (!editorLeaf.view.file) return [];
+        const preview = new MarkdownView();
+        preview.file = editorLeaf.view.file;
+        preview.getMode = () => "preview";
+        return [editorLeaf, { view: preview }];
+      },
+      edit(text) {
+        editorLeaf.view.draft = text;
+        listeners["editor-change"](editorLeaf.view.editor, editorLeaf.view);
+      },
+      getLeaf: () => editorLeaf,
+      leftSplit: { collapse() {} },
+    },
   };
 }
 
@@ -211,7 +248,31 @@ async function verify(engine, mobile) {
       }
     }
     await page.setViewportSize({ width: startingWidth, height: 800 });
+    await page.evaluate(() => {
+      const vault = window.app.vault;
+      const read = vault.cachedRead;
+      vault.cachedRead = async (file) => {
+        if (file.path === "archive-busy.md") throw Error("Offline");
+        if (file.path === "Archive/page0.md")
+          await new Promise((resolve) => {
+            window.finishInitial = () => {
+              vault.cachedRead = read;
+              resolve();
+            };
+          });
+        return read(file);
+      };
+    });
     await query.fill("Blue sky");
+    await page.waitForFunction(() => !!window.finishInitial);
+    await page.evaluate(() => window.app.vault.create("archive-busy.md", "pending"));
+    await page.getByRole("button", { name: "1 unreadable. Retry" }).waitFor();
+    assert.match(await page.locator(".ps-status").innerText(), /Searching/);
+    await page.evaluate(() => {
+      const vault = window.app.vault;
+      vault.remove(vault.getFileByPath("archive-busy.md"));
+      window.finishInitial();
+    });
     await expectHits(3);
     await expectStatus("3 matches in 2 files");
     assert.equal(await page.locator(".ps-group").count(), 2);
@@ -247,10 +308,24 @@ async function verify(engine, mobile) {
     assert.equal(await large.locator(".ps-hit").count(), 3);
     await press(large.locator(".ps-more"));
     await large.locator(".ps-hit").nth(32).waitFor();
+    await press(page.getByRole("button", { name: "Archive/page1.md", exact: true }));
+    const list = page.locator(".ps-list");
+    await list.evaluate((el) => {
+      el.scrollTop = 100;
+    });
+    await page.evaluate(() => {
+      const { vault } = window.app;
+      vault.modify(vault.getFileByPath("Archive/page9.md"), "seaside seaside");
+    });
+    await expectStatus("341 matches in 41 files");
+    assert.equal(await large.locator(".ps-hit").count(), 33);
+    assert.equal(await page.locator(".ps-group").count(), 41);
+    assert.equal(await page.locator(".ps-hit:visible").count(), 73);
+    assert.equal(await list.evaluate((el) => el.scrollTop), 100);
     await toggle(".ps-collapse");
     assert.equal(await page.locator(".ps-hit:visible").count(), 0);
     await toggle(".ps-collapse");
-    assert.equal(await page.locator(".ps-hit:visible").count(), 73);
+    assert.equal(await page.locator(".ps-hit:visible").count(), 74);
     await query.fill("Blue sky");
     await expectHits(3);
 
@@ -346,17 +421,133 @@ async function verify(engine, mobile) {
       { line: 1, ch: 3 },
       { line: 1, ch: 11 },
     ]);
+    await page.evaluate(() => {
+      window.app.workspace.getLeaf().view.draft =
+        "Before\n<img>\n🪁 Hi \nsky!\nAfter\n*raw*\nOutside";
+      window.opened = null;
+    });
+    await query.fill(" Hi ");
+    await query.press("Shift+Enter");
+    await page.keyboard.insertText("sky");
+    assert.equal(await query.inputValue(), " Hi \nsky");
+    await expectHits(1);
+    await query.press("ArrowUp");
+    await query.press("ArrowDown");
+    assert.equal(await query.evaluate((el) => el.ownerDocument.activeElement === el), true);
+    await query.press("ArrowDown");
+    assert.equal(await page.locator(".ps-file:focus").count(), 1);
+    const expand = page.getByRole("button", { name: "Show context" });
+    if (mobile) await expand.tap();
+    else await expand.press("Enter");
+    assert.equal(await hits.locator(".ps-line").textContent(), "3–4");
+    assert.equal(
+      await page.locator(".ps-group mark").count(),
+      1,
+      "Expanding text shows the match once",
+    );
+    const context = page.locator(".ps-context");
+    await context.waitFor();
+    await page.setViewportSize({ width: 200, height: 650 });
+    const available = await context.evaluate((body) => {
+      const line = body.parentElement.querySelector(".ps-line");
+      const old = line.textContent;
+      line.textContent = "12001–12002";
+      const width = body.clientWidth;
+      line.textContent = old;
+      return width;
+    });
+    assert.ok(available >= 90, "Context must remain readable beside long line numbers");
+    await page.setViewportSize({ width: startingWidth, height: 800 });
+    assert.equal(await context.textContent(), "Before\n<img>\n🪁 Hi \nsky!\nAfter\n*raw*");
+    assert.equal(await context.locator("mark").textContent(), " Hi \nsky");
+    assert.equal(await context.locator("img").count(), 0);
+    assert.equal(await page.evaluate(() => window.opened), null);
+    await page.evaluate(() => {
+      const { vault } = window.app;
+      window.reads = [];
+      const read = vault.cachedRead;
+      vault.cachedRead = async (file) => {
+        window.reads.push(file.path);
+        if (file.path === "Live.md" && file.text === "pending")
+          return new Promise((resolve) => {
+            window.finishRead = resolve;
+          });
+        if (file.text === "offline") throw Error("offline");
+        return read(file);
+      };
+      vault.create("Live.md", "pending");
+    });
+    await page.waitForFunction(() => window.finishRead);
+    await page.evaluate(() => {
+      const { vault } = window.app;
+      vault.modify(vault.getFileByPath("Live.md"), " Hi \r\nsky");
+    });
+    await expectStatus("2 matches in 2 files");
+    await page.evaluate(() => {
+      window.finishRead("no matches");
+      const { vault } = window.app;
+      vault.modify(vault.getFileByPath("Drafts/Weather.md"), " Hi \r\nsky");
+    });
+    await expectStatus("3 matches in 3 files");
+    assert.deepEqual(await page.evaluate(() => window.reads), [
+      "Live.md",
+      "Live.md",
+      "Drafts/Weather.md",
+    ]);
+    assert.equal(await context.isVisible(), true);
+    await press(page.getByRole("button", { name: "Hide context" }));
+    await context.waitFor({ state: "hidden" });
+    await press(hits.filter({ hasText: "🪁" }));
+    await page.waitForFunction(() => window.selectionRange[1].line === 3);
+    assert.deepEqual(await page.evaluate(() => window.selectionRange), [
+      { line: 2, ch: 2 },
+      { line: 3, ch: 3 },
+    ]);
+    const stalePanel = await page.evaluate(async () => {
+      const { workspace, vault } = window.app;
+      document.querySelector(".ps-show-context").click();
+      workspace.edit("other");
+      vault.remove(vault.getFileByPath("Live.md"));
+      vault.modify(vault.getFileByPath("Drafts/Weather.md"), "offline");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      return !!document.querySelector(".ps-context");
+    });
+    assert.equal(stalePanel, false, "Do not display text fetched before an editor change");
+    await expectStatus("No matches");
+    await page.evaluate(() => {
+      window.app.vault.getFileByPath("Drafts/Weather.md").text = " Hi \nsky";
+    });
+    await press(page.getByRole("button", { name: "1 unreadable. Retry" }));
+    await expectStatus("1 match in 1 file");
+    await toggle(".ps-regex");
+    await query.fill(" Hi \\nsky$");
+    await expectHits(1);
+    await page.evaluate(() => window.app.workspace.edit(" Hi \nsky"));
+    await expectStatus("2 matches in 2 files");
+    await toggle(".ps-regex");
+    await page.evaluate(() => {
+      const { workspace, vault } = window.app;
+      workspace.edit(vault.getFileByPath("Fieldwork/Light.md").text);
+    });
+    await query.fill("Blue sky");
     await toggle(".ps-filter");
     await page.fill(".ps-include", "Fieldwork/");
     await expectHits(2);
     await page.evaluate(() => {
       window.opened = null;
       const vault = window.app.vault;
+      const oldHit = document.querySelector(".ps-hit");
       vault.rename(vault.getFileByPath("Fieldwork/Light.md"), "Design/Outside.md");
+      oldHit.click();
     });
-    await press(hit);
     await expectStatus("No notes in this scope");
     assert.equal(await page.evaluate(() => window.opened), null);
+    await page.evaluate(() => {
+      const { vault } = window.app;
+      vault.rename(vault.getFileByPath("Design/Outside.md"), "Fieldwork/Back.md");
+    });
+    await expectStatus("2 matches in 1 file");
+    await page.getByRole("button", { name: "Fieldwork/Back.md" }).waitFor();
     await toggle(".ps-clear");
     assert.equal(await query.inputValue(), "");
     await page.evaluate(() => {
@@ -383,7 +574,7 @@ async function verify(engine, mobile) {
       let release;
       leaf.openFile = (file) => {
         leaf.view.file = file;
-        leaf.view.editor.getLine = () => "changed";
+        leaf.view.editor.getRange = () => "changed";
         return new Promise((resolve) => {
           release = resolve;
         });

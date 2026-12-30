@@ -19,9 +19,15 @@ export function button(parent: HTMLElement, cls: string, label: string, icon?: s
   return el;
 }
 
-function input(parent: HTMLElement, cls: string, label: string) {
-  const el = add(parent, "input", cls);
-  el.type = "search";
+function input<K extends "input" | "textarea">(
+  parent: HTMLElement,
+  tag: K,
+  cls: string,
+  label: string,
+) {
+  const el = add(parent, tag, cls);
+  if ("rows" in el) el.rows = 1;
+  else el.type = "search";
   el.placeholder = label;
   el.setAttribute("aria-label", label);
   el.autocomplete = "off";
@@ -37,7 +43,7 @@ export function controls(root: HTMLElement) {
   root.classList.add("plain-search");
   const head = add(root, "div", "ps-head");
   const entry = add(head, "div", "ps-entry");
-  const query = input(entry, "ps-query", t.search);
+  const query = input(entry, "textarea", "ps-query", t.search);
   const clear = button(entry, "ps-clear", t.clear, "x");
   clear.hidden = true;
   const flags = add(head, "div", "ps-flags");
@@ -56,8 +62,8 @@ export function controls(root: HTMLElement) {
   filter.setAttribute("aria-expanded", "false");
   const paths = add(head, "div", "ps-paths");
   paths.hidden = true;
-  const include = input(paths, "ps-include", t.include);
-  const exclude = input(paths, "ps-exclude", t.exclude);
+  const include = input(paths, "input", "ps-include", t.include);
+  const exclude = input(paths, "input", "ps-exclude", t.exclude);
   add(paths, "div", "ps-hint", t.hint);
   const warning = button(head, "ps-warning", t.refresh);
   warning.hidden = true;

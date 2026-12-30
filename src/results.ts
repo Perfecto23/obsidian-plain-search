@@ -1,5 +1,5 @@
 import { setIcon, type TFile } from "obsidian";
-import { type Hit } from "./matcher.ts";
+import type { Excerpt, Hit } from "./matcher.ts";
 import type { Group } from "./search.ts";
 import { t } from "./labels.ts";
 import { add, button } from "./dom.ts";
@@ -10,26 +10,19 @@ type Result = Group<TFile>;
 interface Events {
   open: (group: Result, hit: Hit, newTab: boolean) => void;
   more: (group: Result, n: number) => Promise<Hit[]>;
-}
-
-function line(el: HTMLElement, hit: Hit) {
-  const before = Array.from(hit.before);
-  add(el, "span", "ps-line", String(hit.line + 1));
-  const body = add(el, "span", "ps-text");
-  body.append(before.length > 10 ? "…" + before.slice(-9).join("") : hit.before);
-  add(body, "mark", "", hit.match);
-  body.append(hit.after);
+  context: (group: Result, hit: Hit) => Promise<Excerpt | undefined>;
 }
 
 export class Results {
   private list: HTMLElement;
   private events: Events;
-  private groups: Result[] = [];
-  private drawn = 0;
+  private groups = new Map<
+    string,
+    { group: Result; row?: { wrap: HTMLElement; toggle: (open: boolean) => void } }
+  >();
   private max = PAGE;
   private next: HTMLButtonElement;
   private folded = false;
-  private rows: Array<(open: boolean) => void> = [];
   count = 0;
 
   constructor(list: HTMLElement, events: Events) {
@@ -38,41 +31,108 @@ export class Results {
     this.next = button(list, "ps-more", "");
     this.next.hidden = true;
     this.next.onclick = () => {
-      const start = this.drawn;
+      const start = this.max;
       this.max += PAGE;
       this.draw();
       list.querySelectorAll<HTMLButtonElement>(".ps-file")[start]?.focus();
     };
   }
   get total() {
-    return this.groups.length;
+    return this.groups.size;
   }
 
-  append(groups: Result[]) {
-    if (!groups.length) return;
+  update(groups: Result[], removed: string[] = []) {
+    const remove = (path: string) => {
+      const old = this.groups.get(path);
+      if (!old) return;
+      this.count -= old.group.count;
+      old.row?.wrap.remove();
+      this.groups.delete(path);
+    };
+    for (const path of removed) remove(path);
     for (const group of groups) {
-      this.count += group.count;
-      this.groups.push(group);
+      const path = group.source.path;
+      if (!group.count) {
+        remove(path);
+        continue;
+      }
+      const old = this.groups.get(path);
+      this.count += group.count - (old?.group.count ?? 0);
+      if (old?.row) {
+        const row = this.render(group);
+        old.row.wrap.replaceWith(row.wrap);
+        this.groups.set(path, { group, row });
+      } else this.groups.set(path, { group });
     }
     this.draw();
   }
 
   fold(folded: boolean) {
     this.folded = folded;
-    for (const change of this.rows) change(!folded);
+    for (const { row } of this.groups.values()) row?.toggle(!folded);
   }
 
   private draw() {
-    while (this.drawn < Math.min(this.max, this.groups.length)) {
-      this.render(this.groups[this.drawn++]!);
+    let shown = 0;
+    for (const item of this.groups.values()) {
+      if (shown === this.max) break;
+      if (!item.row) {
+        item.row = this.render(item.group);
+        this.list.insertBefore(item.row.wrap, this.next);
+      }
+      shown++;
     }
-    this.next.hidden = this.drawn === this.groups.length;
-    this.next.textContent = t.moreFiles(Math.min(PAGE, this.groups.length - this.drawn));
+    this.next.hidden = shown === this.total;
+    this.next.textContent = t.moreFiles(Math.min(PAGE, this.total - shown));
     this.next.setAttribute("aria-label", this.next.textContent);
   }
 
+  private addHit(parent: HTMLElement, group: Result, hit: Hit) {
+    const actions = add(parent, "div", "ps-hit-actions");
+    const row = add(actions, "button", "ps-hit");
+    row.type = "button";
+    row.title = hit.before + hit.match + hit.after;
+    const first = hit.from.line + 1;
+    const last = hit.to.line + 1;
+    add(row, "span", "ps-line", first === last ? String(first) : first + "–" + last);
+    const body = add(row, "span", "ps-text");
+    row.onclick = (event) => this.events.open(group, hit, event.metaKey || event.ctrlKey);
+
+    const toggle = button(actions, "ps-option ps-show-context", t.showContext);
+    const show = (expanded?: Excerpt) => {
+      const { before, match, after } = expanded ?? hit;
+      const prefix = Array.from(before);
+      body.replaceChildren(
+        !expanded && prefix.length > 10 ? "…" + prefix.slice(-9).join("") : before,
+      );
+      add(body, "mark", "", match);
+      body.append(after);
+      body.classList.toggle("ps-context", !!expanded);
+      toggle.title = expanded ? t.hideContext : t.showContext;
+      toggle.setAttribute("aria-label", toggle.title);
+      toggle.setAttribute("aria-expanded", String(!!expanded));
+      setIcon(toggle, expanded ? "chevrons-down-up" : "chevrons-up-down");
+    };
+    show();
+    toggle.onclick = async () => {
+      if (body.classList.contains("ps-context")) return show();
+      if (toggle.hasAttribute("aria-busy")) return;
+      toggle.setAttribute("aria-busy", "true");
+      try {
+        const part = await this.events.context(group, hit);
+        if (part && actions.isConnected) show(part);
+      } finally {
+        toggle.removeAttribute("aria-busy");
+      }
+    };
+  }
+
   private render(group: Result) {
-    const { path, count, hits } = group;
+    const {
+      source: { path },
+      count,
+      hits,
+    } = group;
     const wrap = add(this.list, "div", "ps-group");
     const header = button(wrap, "ps-file", path);
     const arrow = add(header, "span", "ps-arrow");
@@ -88,18 +148,11 @@ export class Results {
       setIcon(arrow, open ? "chevron-down" : "chevron-right");
     };
     header.onclick = () => toggle(body.hidden);
-    this.rows.push(toggle);
     toggle(!this.folded);
 
     const more = button(body, "ps-more", "");
     const addRows = (rows: Hit[]) => {
-      for (const hit of rows) {
-        const row = add(body, "button", "ps-hit");
-        row.type = "button";
-        row.title = hit.before + hit.match + hit.after;
-        line(row, hit);
-        row.onclick = (event) => this.events.open(group, hit, event.metaKey || event.ctrlKey);
-      }
+      for (const hit of rows) this.addHit(body, group, hit);
       more.hidden = hits.length >= count;
       more.textContent = t.moreHits(Math.min(STEP, count - hits.length));
       more.setAttribute("aria-label", more.textContent);
@@ -119,6 +172,6 @@ export class Results {
       }
     };
     addRows(hits);
-    this.list.insertBefore(wrap, this.next);
+    return { wrap, toggle };
   }
 }
