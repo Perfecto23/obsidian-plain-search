@@ -1,3 +1,5 @@
+import type { EditorRange } from "obsidian";
+
 export interface Query {
   text: string;
   caseSensitive: boolean;
@@ -5,14 +7,13 @@ export interface Query {
   regex: boolean;
 }
 
-export interface Hit {
-  line: number;
-  ch: number;
-  length: number;
+export interface Excerpt {
   before: string;
   match: string;
   after: string;
 }
+
+export type Hit = EditorRange & Excerpt;
 
 export interface Matches {
   count: number;
@@ -43,27 +44,60 @@ function excerpt(text: string, start: number, end: number): string {
   return Array.from(text.slice(start, end)).join("");
 }
 
-function preview(row: string, line: number, ch: number, length: number): Hit {
-  const end = ch + length;
-  const radius = 48;
-  const maxMatch = 96;
+function normalize(text: string) {
+  return text.replace(/\r\n?/g, "\n");
+}
+
+const RADIUS = 48;
+
+export function selectionPreview(selected: string) {
+  const text = normalize(selected);
+  return preview(text, 0, text.length, 0, text.length, RADIUS).match;
+}
+
+function preview(
+  text: string,
+  start: number,
+  end: number,
+  left: number,
+  right: number,
+  radius: number,
+): Excerpt {
+  const maxMatch = 2 * radius;
   return {
-    line,
-    ch,
-    length,
-    before: (ch > radius ? "…" : "") + excerpt(row, Math.max(0, ch - radius), ch),
-    match: excerpt(row, ch, Math.min(end, ch + maxMatch)) + (length > maxMatch ? "…" : ""),
-    after: excerpt(row, end, end + radius) + (row.length > end + radius ? "…" : ""),
+    before:
+      (start - left > radius ? "…" : "") + excerpt(text, Math.max(left, start - radius), start),
+    match:
+      excerpt(text, start, Math.min(end, start + maxMatch)) + (end - start > maxMatch ? "…" : ""),
+    after: excerpt(text, end, Math.min(end + radius, right)) + (right - end > radius ? "…" : ""),
   };
 }
 
+export function context(text: string, { from, to }: Hit): Excerpt {
+  text = normalize(text);
+  const advance = (offset: number, lines: number) => {
+    for (let i = 0; i < lines; i++) {
+      const end = text.indexOf("\n", offset);
+      if (end < 0) return text.length + 1;
+      offset = end + 1;
+    }
+    return offset;
+  };
+  const above = Math.min(from.line, 2);
+  const left = advance(0, from.line - above);
+  const first = advance(left, above);
+  const last = advance(first, to.line - from.line);
+  return preview(text, first + from.ch, last + to.ch, left, advance(last, 3) - 1, 4096);
+}
+
 export function compile(query: Query): (text: string, limit: number, skip?: number) => Matches {
-  const { text: needle, caseSensitive, regex, wholeWord } = query;
-  if (!needle || (!regex && /[\r\n]/.test(needle))) return () => ({ count: 0, hits: [] });
+  const { caseSensitive, regex, wholeWord } = query;
+  const needle = normalize(query.text);
+  if (!needle) return () => ({ count: 0, hits: [] });
   const source = regex ? needle : needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   // Uncased literals (e.g. Han text) can use the engine's faster exact search.
   const fold = !caseSensitive && (regex || /\p{Cased}/u.test(needle));
-  const flags = fold ? "giu" : "gu";
+  const flags = fold ? "gimu" : "gmu";
   let pattern = new RegExp(source, flags);
   let postFilter = wholeWord;
   if (wholeWord && regex) {
@@ -81,30 +115,42 @@ export function compile(query: Query): (text: string, limit: number, skip?: numb
 
   return (text, limit, skip = 0) => {
     const hits: Hit[] = [];
-    // Most files have no matches. Avoid allocating any lines for literal misses.
-    if (!regex && !pattern.test(text)) return { count: 0, hits };
+    if (regex || needle.includes("\n")) text = normalize(text);
     pattern.lastIndex = 0;
-
     let count = 0;
-    let start = 0;
+    let line = 0;
+    let lineStart = 0;
     const endings = /\r\n?|\n/g;
-    for (let line = 0; ; line++) {
-      const newline = endings.exec(text);
-      const row = text.slice(start, newline?.index);
-      let match: RegExpExecArray | null;
-      while ((match = pattern.exec(row))) {
-        const ch = match.index;
-        const length = match[0].length;
-        if (!length || (postFilter && (insideWord(row, ch) || insideWord(row, ch + length)))) {
-          // Advance one code point, preserving a later match that overlaps a rejected one.
-          pattern.lastIndex = ch + (splitsPair(row, ch + 1) ? 2 : 1);
-          continue;
-        }
-        if (count >= skip && hits.length < limit) hits.push(preview(row, line, ch, length));
-        count++;
+    let next: RegExpExecArray | null | undefined;
+    const position = (offset: number) => {
+      if (next === undefined) next = endings.exec(text);
+      while (next && next.index < offset) {
+        line++;
+        lineStart = endings.lastIndex;
+        next = endings.exec(text);
       }
-      if (!newline) break;
-      start = endings.lastIndex;
+      return { line, ch: offset - lineStart };
+    };
+
+    let match: RegExpExecArray | null;
+    while ((match = pattern.exec(text))) {
+      const start = match.index;
+      const end = pattern.lastIndex;
+      if (start === end || (postFilter && (insideWord(text, start) || insideWord(text, end)))) {
+        // Advance one code point so a rejected word cannot hide an overlapping match.
+        pattern.lastIndex = start + (splitsPair(text, start + 1) ? 2 : 1);
+        continue;
+      }
+      if (count >= skip && hits.length < limit) {
+        const from = position(start);
+        const to = position(end);
+        hits.push({
+          from,
+          to,
+          ...preview(text, start, end, start - from.ch, next?.index ?? text.length, RADIUS),
+        });
+      }
+      count++;
     }
     return { count, hits };
   };

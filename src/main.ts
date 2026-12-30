@@ -1,7 +1,7 @@
 import { ItemView, MarkdownView, Notice, Platform, Plugin, setIcon, type TFile } from "obsidian";
 import { controls } from "./dom.ts";
 import { t } from "./labels.ts";
-import { type Hit, type Query } from "./matcher.ts";
+import { context, selectionPreview, type Hit, type Query } from "./matcher.ts";
 import { pathFilter } from "./paths.ts";
 import { Results } from "./results.ts";
 import { createRunner, PatternError, WorkerError } from "./runner.ts";
@@ -35,8 +35,8 @@ class SearchView extends ItemView {
   private cancelTimer?: () => void;
   private composing = false;
   private folded = false;
-  private dirty = false;
-  private failures = 0;
+  private editors = new Map<TFile, () => string | undefined>();
+  private update?: (path: string) => void;
   private query: Query = { text: "", caseSensitive: false, wholeWord: false, regex: false };
 
   override getViewType() {
@@ -56,10 +56,11 @@ class SearchView extends ItemView {
 
   override async onOpen() {
     const ui = (this.ui = controls(this.contentEl));
-    const vault = this.app.vault;
+    const { vault, workspace } = this.app;
     this.cache = new TextCache(
       (f) => vault.cachedRead(f),
       (Platform.isMobile ? 18 : 128) * 1024 * 1024,
+      (file) => this.editors.get(file)?.(),
     );
     for (const el of [ui.query, ui.include, ui.exclude]) {
       el.addEventListener("compositionstart", () => {
@@ -100,13 +101,25 @@ class SearchView extends ItemView {
       ui.collapse.title = this.folded ? t.expand : t.collapse;
       ui.collapse.setAttribute("aria-label", ui.collapse.title);
     };
-    ui.refresh.onclick = ui.warning.onclick = () => this.schedule(0);
+    ui.refresh.onclick = () => {
+      this.cache.clear();
+      this.schedule(0);
+    };
+    this.registerEvent(workspace.on("layout-change", () => this.openEditors()));
+    this.registerEvent(
+      workspace.on("editor-change", (editor, info) => {
+        const file = info.file;
+        if (!file) return;
+        this.editors.set(file, () => (info.file === file ? editor.getValue() : undefined));
+        this.changed(file.path);
+      }),
+    );
     this.registerEvent(vault.on("create", (file) => this.changed(file.path)));
     this.registerEvent(vault.on("delete", (file) => this.changed(file.path)));
     this.registerEvent(vault.on("modify", (file) => this.changed(file.path)));
     this.registerEvent(
       vault.on("rename", (file, previous) => {
-        this.cache.forget(previous);
+        this.changed(previous);
         this.changed(file.path);
       }),
     );
@@ -128,7 +141,7 @@ class SearchView extends ItemView {
       } else query.blur();
       return;
     }
-    if (event.key === "Enter" && event.target === query) {
+    if (event.key === "Enter" && !event.shiftKey && event.target === query) {
       event.preventDefault();
       if (Platform.isMobile) query.blur();
       if (this.cancelTimer) this.schedule(0);
@@ -137,6 +150,12 @@ class SearchView extends ItemView {
       return;
     }
     if (!["ArrowUp", "ArrowDown"].includes(event.key)) return;
+    if (event.target === query) {
+      if (event.shiftKey) return;
+      if (event.key === "ArrowUp" && query.value.slice(0, query.selectionStart).includes("\n"))
+        return;
+      if (event.key === "ArrowDown" && query.value.slice(query.selectionEnd).includes("\n")) return;
+    }
     const buttons = Array.from(list.querySelectorAll<HTMLButtonElement>("button")).filter(
       (b) => !b.hidden && !b.closest("[hidden]"),
     );
@@ -148,27 +167,38 @@ class SearchView extends ItemView {
     else buttons[next]?.focus();
   }
 
-  private changed(path: string) {
-    this.cache.forget(path);
-    if (!this.job || !path.toLowerCase().endsWith(".md")) return;
-    this.dirty = true;
-    this.warning();
+  private openEditors() {
+    this.editors.clear();
+    const ws = this.app.workspace;
+    for (const { view } of ws.getLeavesOfType("markdown")) {
+      if (!(view instanceof MarkdownView) || !view.file || view.getMode() === "preview") continue;
+      const file = view.file;
+      this.editors.set(file, () =>
+        view.file === file && view.getMode() !== "preview" ? view.editor.getValue() : undefined,
+      );
+    }
+    const active = ws.activeEditor;
+    if (
+      active?.file &&
+      active.editor &&
+      !(active instanceof MarkdownView && active.getMode() === "preview")
+    ) {
+      const file = active.file;
+      this.editors.set(file, () => (active.file === file ? active.editor?.getValue() : undefined));
+    }
   }
 
-  private warning() {
-    const { warning } = this.ui;
-    warning.hidden = !this.failures && !this.dirty;
-    warning.textContent = this.failures ? t.failed(this.failures) : t.stale;
-    warning.setAttribute("aria-label", warning.textContent);
+  private changed(path: string) {
+    this.cache.forget(path);
+    if (path.toLowerCase().endsWith(".md")) this.update?.(path);
   }
 
   private schedule(wait = Platform.isMobile ? 260 : 150) {
     this.stop();
     const ui = this.ui;
-    this.dirty = false;
-    this.failures = 0;
-    this.warning();
+    ui.warning.hidden = true;
     this.query.text = ui.query.value;
+    ui.query.rows = Math.min(4, this.query.text.split("\n", 4).length);
     ui.clear.hidden = !this.query.text;
     ui.list.replaceChildren();
     ui.list.scrollTop = 0;
@@ -187,128 +217,168 @@ class SearchView extends ItemView {
     const win = this.contentEl.win;
     const timer = win.setTimeout(() => {
       this.cancelTimer = undefined;
-      void this.search(job.signal).catch((error) => {
-        if (job.signal.aborted) return;
-        this.stop();
-        ui.list.replaceChildren();
-        ui.status.classList.add("ps-error");
-        ui.status.textContent =
-          error instanceof PatternError
-            ? t.badPattern
-            : error instanceof WorkerError
-              ? t.stopped
-              : t.error;
-      });
+      this.search(job.signal);
     }, wait);
     this.cancelTimer = () => win.clearTimeout(timer);
   }
 
-  private async search(signal: AbortSignal) {
-    const { list, status, include, exclude } = this.ui;
-    const query = { ...this.query };
-
-    const within = pathFilter(include.value, exclude.value);
-    // Obsidian exposes its exclusion check at runtime but not in its public typings.
-    const metadata = this.app.metadataCache as { isUserIgnored?: (path: string) => boolean };
-    const files = this.app.vault
-      .getMarkdownFiles()
-      .filter((f) => within(f.path) && !metadata.isUserIgnored?.(f.path))
-      .sort((a, b) => b.stat.mtime - a.stat.mtime || a.path.localeCompare(b.path));
-    const results = (this.results = new Results(list, {
+  private renderResults(query: Query, signal: AbortSignal) {
+    const read = async (group: Group<TFile>) => {
+      if (signal.aborted || !this.current(group)) return;
+      try {
+        const text = await this.cache.get(group.source.file, signal);
+        if (!signal.aborted && this.current(group)) return text;
+      } catch {
+        if (!signal.aborted && this.current(group)) this.changed(group.source.path);
+      }
+    };
+    return new Results(this.ui.list, {
       open: (group, hit, tab) =>
         void this.openHit(group, hit, tab, signal).catch(() => {
           if (!signal.aborted) new Notice(t.unavailable);
         }),
+      context: async (group, hit) => {
+        const text = await read(group);
+        if (text !== undefined) return context(text, hit);
+      },
       more: async (group, n) => {
-        if (!this.current(group)) return [];
-        const child = new AbortController();
-        const cancel = () => child.abort();
-        signal.addEventListener("abort", cancel, { once: true });
+        const text = await read(group);
+        if (text === undefined || signal.aborted) return [];
+        let run: ReturnType<typeof createRunner> | undefined;
         try {
-          const text = await this.cache.get(group.file, signal);
-          if (signal.aborted) return [];
-          const [page] = await createRunner(query, child.signal)([text], n, group.hits.length);
+          run = createRunner(query, signal);
+          const [page] = await run([text], n, group.hits.length);
           return !signal.aborted && this.current(group) ? page!.hits : [];
         } catch (error) {
           if (!signal.aborted) new Notice(error instanceof WorkerError ? t.stopped : t.error);
           return [];
         } finally {
-          signal.removeEventListener("abort", cancel);
-          cancel();
+          run?.dispose?.();
         }
       },
-    }));
-    results.fold(this.folded);
-    let last = 0;
-    const run = createRunner(query, signal);
-    try {
-      await scan(
-        files,
-        this.cache,
-        run,
-        signal,
-        ({ groups, scanned, failed }) => {
-          results.append(groups);
-          this.failures = failed;
-          if (performance.now() - last > 100) {
-            status.textContent =
-              (results.count ? t.counts(results.count, results.total) : t.searching) +
-              " · " +
-              Math.floor((100 * scanned) / files.length) +
-              "%";
-            last = performance.now();
-          }
-        },
-        Platform.isMobile ? 6 : 20,
-      );
-    } finally {
-      run.dispose?.();
-    }
-    if (signal.aborted) return;
-    status.textContent = results.count
-      ? t.counts(results.count, results.total)
-      : files.length
-        ? t.notFound
-        : t.noFiles;
-    this.warning();
+    });
   }
 
-  private current({ file, path, mtime }: Group<TFile>) {
-    if (
-      file.path === path &&
-      file.stat.mtime === mtime &&
-      this.app.vault.getFileByPath(path) === file
-    )
-      return true;
-    new Notice(t.moved);
-    this.schedule(0);
-    return false;
+  private search(signal: AbortSignal) {
+    const { list, status, include, exclude, warning } = this.ui;
+    const query = { ...this.query };
+    const within = pathFilter(include.value, exclude.value);
+    // Obsidian exposes its exclusion check at runtime but not in its public typings.
+    const metadata = this.app.metadataCache as { isUserIgnored?: (path: string) => boolean };
+    const allowed = (file: TFile) => within(file.path) && !metadata.isUserIgnored?.(file.path);
+    this.openEditors();
+    const vault = this.app.vault;
+    const files = vault
+      .getMarkdownFiles()
+      .filter(allowed)
+      .sort((a, b) => b.stat.mtime - a.stat.mtime || a.path.localeCompare(b.path));
+    const scope = new Set(files.map((f) => f.path));
+    const failures = new Set<string>();
+    const results = (this.results = this.renderResults(query, signal));
+    results.fold(this.folded);
+
+    let progress: number | undefined = 0;
+    const report = () => {
+      const label = results.count ? t.counts(results.count, results.total) : t.searching;
+      if (progress !== undefined) status.textContent = label + " · " + progress + "%";
+      else if (results.count) status.textContent = label;
+      else status.textContent = scope.size ? t.notFound : t.noFiles;
+      warning.hidden = !failures.size;
+      warning.textContent = t.failed(failures.size);
+      warning.setAttribute("aria-label", warning.textContent);
+    };
+    const scanFiles = async (batch: TFile[]) => {
+      let last = 0;
+      try {
+        await scan(
+          batch,
+          this.cache,
+          () => createRunner(query, signal),
+          signal,
+          ({ groups, scanned, failed }) => {
+            results.update(groups, failed);
+            for (const path of failed) failures.add(path);
+            for (const group of groups) failures.delete(group.source.path);
+            if (batch === files && performance.now() - last > 100) {
+              progress = Math.floor((100 * scanned) / files.length);
+              report();
+              last = performance.now();
+            }
+          },
+          Platform.isMobile ? 6 : 20,
+        );
+        if (batch === files) progress = undefined;
+        if (!signal.aborted) report();
+      } catch (error) {
+        if (signal.aborted) return;
+        this.stop();
+        list.replaceChildren();
+        warning.hidden = true;
+        status.classList.add("ps-error");
+        status.textContent =
+          error instanceof PatternError
+            ? t.badPattern
+            : error instanceof WorkerError
+              ? t.stopped
+              : t.error;
+      }
+    };
+    const pending = new Set<string>();
+    let cancel: (() => void) | undefined;
+    signal.addEventListener("abort", () => cancel?.(), { once: true });
+    this.update = (path) => {
+      pending.add(path);
+      cancel?.();
+      const win = this.contentEl.win;
+      const timer = win.setTimeout(() => {
+        const changed: TFile[] = [],
+          removed: string[] = [];
+        for (const path of pending) {
+          const file = vault.getFileByPath(path);
+          if (file && allowed(file)) {
+            scope.add(path);
+            changed.push(file);
+          } else {
+            scope.delete(path);
+            failures.delete(path);
+            removed.push(path);
+          }
+        }
+        pending.clear();
+        if (removed.length) results.update([], removed);
+        if (changed.length) void scanFiles(changed);
+        else report();
+      }, 120);
+      cancel = () => win.clearTimeout(timer);
+    };
+    warning.onclick = () => {
+      for (const path of failures) this.changed(path);
+    };
+    void scanFiles(files);
+  }
+
+  private current({ source }: Group<TFile>) {
+    return this.cache.current(source) && this.app.vault.getFileByPath(source.path) === source.file;
   }
 
   private async openHit(group: Group<TFile>, hit: Hit, tab: boolean, signal: AbortSignal) {
-    if (!this.current(group)) return;
+    if (signal.aborted || !this.current(group)) return;
     const { workspace } = this.app;
     const target = workspace.getLeaf(tab ? "tab" : false);
-    const from = { line: hit.line, ch: hit.ch };
-    const to = { line: hit.line, ch: hit.ch + hit.length };
+    const { from, to } = hit;
     if (Platform.isMobile) {
       this.ui.query.blur();
       workspace.leftSplit.collapse();
     }
-    await target.openFile(group.file, { active: true, eState: { line: hit.line } });
+    await target.openFile(group.source.file, { active: true, eState: { line: from.line } });
     if (signal.aborted || !this.current(group)) return;
     const view = target.view;
-    if (!(view instanceof MarkdownView) || view.file !== group.file) return;
+    if (!(view instanceof MarkdownView) || view.file !== group.source.file) return;
     if (view.getMode() === "preview") return;
     const editor = view.editor;
-    const row = editor.getLine(hit.line);
-    if (
-      !row ||
-      !row.slice(from.ch, to.ch).startsWith(hit.match.slice(0, Math.min(90, hit.length)))
-    ) {
-      this.cache.forget(group.file.path);
+    if (selectionPreview(editor.getRange(from, to)) !== hit.match) {
       new Notice(t.moved);
-      this.schedule(0);
+      this.changed(group.source.path);
       return;
     }
     editor.setSelection(from, to);
@@ -321,11 +391,14 @@ class SearchView extends ItemView {
     this.job?.abort();
     this.job = undefined;
     this.results = undefined;
+    this.ui.warning.onclick = null;
+    this.update = undefined;
   }
 
   override async onClose() {
     this.stop();
     this.cache.clear();
+    this.editors.clear();
     this.contentEl.onkeydown = null;
     this.contentEl.replaceChildren();
   }

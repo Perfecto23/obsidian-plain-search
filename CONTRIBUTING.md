@@ -21,10 +21,10 @@ npm run test:browser
 
 ## Where to change behavior
 
-- `src/matcher.ts` handles line matching and excerpts. `src/paths.ts` filters files before reads.
-- `src/search.ts` streams batches with a bounded cache for recent notes. The text budget is 128 MiB on desktop and 18 MiB on mobile, separate from result metadata. Reads already in flight may finish after cancellation. Their callbacks cannot publish stale results.
+- `src/matcher.ts` maps matches to UTF-16 editor ranges and extracts context on demand. `src/paths.ts` filters files before reads.
+- `src/search.ts` streams batches with a bounded cache for recent notes. The text budget is 128 MiB on desktop and 18 MiB on mobile, separate from result metadata. Reads already in flight may finish after cancellation. An edit invalidates the file snapshot so an earlier read or worker response cannot publish stale results.
 - `src/runner.ts` and `src/worker.ts` isolate regex and whole-word work. The build embeds the worker in the plugin. Regex never falls back to the main thread.
-- `src/main.ts` bridges the sidebar and workspace. `dom.ts`, `results.ts`, `labels.ts` and `styles.css` own controls, results, translations and appearance.
+- `src/main.ts` listens for vault and editor changes. It collects changed paths and sends them through the same scan as the initial query. `dom.ts`, `results.ts`, `labels.ts` and `styles.css` own controls, results, translations and appearance.
 
 For a bug report, include the app and OS versions, query, expected position and a minimal synthetic note. Remove any personal data. For a change, add a regression test, run the commands above and describe which platforms you verified.
 

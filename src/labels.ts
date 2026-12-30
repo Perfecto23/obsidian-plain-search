@@ -23,7 +23,8 @@ export const t = {
     ? "正则搜索超时或不可用，请简化表达式或关闭正则"
     : "Regex timed out or is unavailable. Simplify it or turn off regex.",
   error: zh ? "搜索失败，请重试" : "Search failed. Try again.",
-  stale: zh ? "笔记有变动，点击刷新" : "Notes changed. Refresh results",
+  showContext: zh ? "展开上下文" : "Show context",
+  hideContext: zh ? "收起上下文" : "Hide context",
   moved: zh ? "原文已更改，正在重新搜索" : "Text changed. Updating results.",
   unavailable: zh ? "无法打开笔记" : "Could not open note",
   notFound: zh ? "未找到匹配项" : "No matches",
