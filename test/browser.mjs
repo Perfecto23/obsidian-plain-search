@@ -186,14 +186,14 @@ async function verify(engine, mobile) {
       assert.equal(cancelled, true, "Cancel the pending search in the window that scheduled it");
     }
     const startingWidth = page.viewportSize().width;
-    for (const width of [200, 320, 390, 500]) {
+    for (const width of [200, 275, 277, 278, 320, 390, 500]) {
       await page.setViewportSize({ width, height: 800 });
       const boxes = await page.evaluate(() =>
-        Array.from(document.querySelectorAll(".ps-entry,.ps-flags,.ps-actions,.ps-status"), (el) =>
+        Array.from(document.querySelectorAll(".ps-entry,.ps-option,.ps-status"), (el) =>
           el.getBoundingClientRect().toJSON(),
         ),
       );
-      assert.equal(boxes.length, 4);
+      assert.equal(boxes.length, 8);
       for (const [i, box] of boxes.entries()) {
         assert.ok(
           box.width > 0 && box.left >= 0 && box.right <= width,
