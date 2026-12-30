@@ -1,6 +1,6 @@
 {
   "name": "obsidian-plain-search",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "A literal-first search sidebar for Markdown notes on desktop and mobile.",
   "license": "MIT",
