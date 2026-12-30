@@ -108,7 +108,7 @@ export async function scan<T extends Note>(
     }
     emit({ groups, scanned: i, failed });
     if (performance.now() - lastYield >= 10) {
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await new Promise((resolve) => globalThis.setTimeout(resolve, 0));
       lastYield = performance.now();
     }
   }

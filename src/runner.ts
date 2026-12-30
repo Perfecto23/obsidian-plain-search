@@ -55,7 +55,7 @@ export function createRunner(query: Query, signal: AbortSignal): Batch & { dispo
         return;
       }
       const finish = () => {
-        clearTimeout(timer);
+        window.clearTimeout(timer);
         signal.removeEventListener("abort", stop);
         worker.onmessage = worker.onerror = null;
       };
@@ -67,7 +67,7 @@ export function createRunner(query: Query, signal: AbortSignal): Batch & { dispo
           resolve(literal(texts, limit, skip));
         } else reject(new WorkerError());
       };
-      const timer = setTimeout(stop, 2000);
+      const timer = window.setTimeout(stop, 2000);
       signal.addEventListener("abort", stop, { once: true });
       worker.onerror = stop;
       worker.onmessage = ({ data }: MessageEvent<Matches[]>) => {

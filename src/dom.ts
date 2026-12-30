@@ -7,11 +7,7 @@ export function add<K extends keyof HTMLElementTagNameMap>(
   cls: string,
   text?: string,
 ) {
-  const el = parent.ownerDocument.createElement(tag);
-  el.className = cls;
-  if (text !== undefined) el.textContent = text;
-  parent.appendChild(el);
-  return el;
+  return parent.createEl(tag, { cls: cls ? cls.split(" ") : undefined, text });
 }
 
 export function button(parent: HTMLElement, cls: string, label: string, icon?: string) {
@@ -40,22 +36,20 @@ export function controls(root: HTMLElement) {
   root.replaceChildren();
   root.classList.add("plain-search");
   const head = add(root, "div", "ps-head");
-  const field = add(head, "div", "ps-field");
-  const entry = add(field, "div", "ps-entry");
+  const entry = add(head, "div", "ps-entry");
   const query = input(entry, "ps-query", t.search);
   const clear = button(entry, "ps-clear", t.clear, "x");
   clear.hidden = true;
-  const flags = add(field, "div", "ps-flags");
+  const flags = add(head, "div", "ps-flags");
   const options = (["case", "word", "regex"] as const).map((name, i) => {
     const el = button(flags, "ps-option ps-" + name, t[name]);
     el.setAttribute("aria-pressed", "false");
     add(el, "span", "", ["Aa", "ab", ".*"][i]);
     return el;
   });
-  const bar = add(head, "div", "ps-bar");
-  const status = add(bar, "span", "ps-status", t.empty);
+  const status = add(head, "span", "ps-status", t.empty);
   status.setAttribute("role", "status");
-  const actions = add(bar, "div", "ps-actions");
+  const actions = add(head, "div", "ps-actions");
   const refresh = button(actions, "ps-option ps-refresh", t.refresh, "refresh-cw");
   const collapse = button(actions, "ps-option ps-collapse", t.collapse, "chevrons-down-up");
   const filter = button(actions, "ps-option ps-filter", t.filter, "list-filter");

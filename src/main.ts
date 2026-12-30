@@ -32,7 +32,7 @@ class SearchView extends ItemView {
   private ui!: ReturnType<typeof controls>;
   private cache!: TextCache<TFile>;
   private job?: AbortController;
-  private timer?: ReturnType<typeof setTimeout>;
+  private cancelTimer?: () => void;
   private composing = false;
   private folded = false;
   private dirty = false;
@@ -115,6 +115,7 @@ class SearchView extends ItemView {
   private results?: Results;
 
   private key(event: KeyboardEvent) {
+    // Some IMEs dispatch a final keydown with 229 after compositionend clears isComposing.
     if (event.isComposing || this.composing || event.keyCode === 229) return;
     const { query, list } = this.ui;
     if (event.key === "Escape") {
@@ -130,7 +131,7 @@ class SearchView extends ItemView {
     if (event.key === "Enter" && event.target === query) {
       event.preventDefault();
       if (Platform.isMobile) query.blur();
-      if (this.timer) this.schedule(0);
+      if (this.cancelTimer) this.schedule(0);
       else if (Platform.isMobile) return;
       else list.querySelector<HTMLButtonElement>(".ps-rows:not([hidden]) .ps-hit")?.click();
       return;
@@ -182,8 +183,10 @@ class SearchView extends ItemView {
       return;
     }
     const job = (this.job = new AbortController());
-    this.timer = setTimeout(() => {
-      this.timer = undefined;
+    // A sidebar can move to another window before the debounce expires.
+    const win = this.contentEl.win;
+    const timer = win.setTimeout(() => {
+      this.cancelTimer = undefined;
       void this.search(job.signal).catch((error) => {
         if (job.signal.aborted) return;
         this.stop();
@@ -197,6 +200,7 @@ class SearchView extends ItemView {
               : t.error;
       });
     }, wait);
+    this.cancelTimer = () => win.clearTimeout(timer);
   }
 
   private async search(signal: AbortSignal) {
@@ -312,8 +316,8 @@ class SearchView extends ItemView {
   }
 
   private stop() {
-    clearTimeout(this.timer);
-    this.timer = undefined;
+    this.cancelTimer?.();
+    this.cancelTimer = undefined;
     this.job?.abort();
     this.job = undefined;
     this.results = undefined;
