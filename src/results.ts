@@ -73,8 +73,7 @@ export class Results {
 
   private render(group: Result) {
     const { path, count, hits } = group;
-    const wrap = this.list.ownerDocument.createElement("div");
-    wrap.className = "ps-group";
+    const wrap = add(this.list, "div", "ps-group");
     const header = button(wrap, "ps-file", path);
     const arrow = add(header, "span", "ps-arrow");
     const name = add(header, "span", "ps-label");

@@ -6,6 +6,18 @@ import { chromium, webkit } from "playwright";
 
 // Only the app boundary is fake. Both engines run the packaged plugin, including workers.
 function installHost(mobile) {
+  Object.defineProperty(Node.prototype, "win", {
+    get() {
+      return this.ownerDocument.defaultView;
+    },
+  });
+  Node.prototype.createEl = function (tag, { cls, text }) {
+    const el = this.ownerDocument.createElement(tag);
+    if (cls) el.classList.add(...cls);
+    if (text !== undefined) el.textContent = text;
+    this.appendChild(el);
+    return el;
+  };
   class TFile {
     constructor(path, text) {
       this.path = path;
@@ -147,6 +159,58 @@ async function verify(engine, mobile) {
       );
     const expectStatus = (text) => page.locator(".ps-status").filter({ hasText: text }).waitFor();
 
+    // Debounce can start in a popout and be cancelled after the view moves back.
+    if (!mobile) {
+      const cancelled = await page.evaluate(() => {
+        const frame = document.body.appendChild(document.createElement("iframe"));
+        const popup = frame.contentWindow;
+        const root = window.view.contentEl;
+        const input = root.querySelector(".ps-query");
+        let handle, cleared;
+        const start = popup.setTimeout.bind(popup),
+          stop = popup.clearTimeout.bind(popup);
+        popup.setTimeout = (fn, ms) => (handle = start(fn, ms));
+        popup.clearTimeout = (id) => {
+          cleared = id;
+          stop(id);
+        };
+        popup.document.body.append(root);
+        input.value = "old";
+        input.dispatchEvent(new Event("input"));
+        document.body.append(root);
+        input.value = "";
+        input.dispatchEvent(new Event("input"));
+        frame.remove();
+        return handle !== undefined && handle === cleared;
+      });
+      assert.equal(cancelled, true, "Cancel the pending search in the window that scheduled it");
+    }
+    const startingWidth = page.viewportSize().width;
+    for (const width of [200, 320, 390, 500]) {
+      await page.setViewportSize({ width, height: 800 });
+      const boxes = await page.evaluate(() =>
+        Array.from(document.querySelectorAll(".ps-entry,.ps-flags,.ps-actions,.ps-status"), (el) =>
+          el.getBoundingClientRect().toJSON(),
+        ),
+      );
+      assert.equal(boxes.length, 4);
+      for (const [i, box] of boxes.entries()) {
+        assert.ok(
+          box.width > 0 && box.left >= 0 && box.right <= width,
+          "Toolbar must stay within the sidebar",
+        );
+        for (const other of boxes.slice(i + 1)) {
+          assert.ok(
+            box.right <= other.left ||
+              box.left >= other.right ||
+              box.bottom <= other.top ||
+              box.top >= other.bottom,
+            "Search controls must not overlap",
+          );
+        }
+      }
+    }
+    await page.setViewportSize({ width: startingWidth, height: 800 });
     await query.fill("Blue sky");
     await expectHits(3);
     await expectStatus("3 matches in 2 files");
@@ -230,14 +294,40 @@ async function verify(engine, mobile) {
     // Browsers send intermediate input events before a Chinese IME commits.
     await query.evaluate((input) => {
       input.dispatchEvent(new CompositionEvent("compositionstart"));
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
       input.value = "jian";
       input.dispatchEvent(new InputEvent("input", { isComposing: true }));
     });
     assert.equal(await hits.count(), 3, "Keep the previous results during composition");
+    assert.equal(
+      await page.evaluate(() => window.opened),
+      undefined,
+      "IME Enter must not navigate",
+    );
     await query.evaluate((input) => {
       input.value = "检索 示例 · C++";
       input.dispatchEvent(new CompositionEvent("compositionend"));
     });
+    // Some IMEs end composition before dispatching their final keydown.
+    const finalKeys = await query.evaluate((input) => {
+      input.focus();
+      return ["Enter", "Escape"].map((key) => {
+        const event = new KeyboardEvent("keydown", {
+          key,
+          keyCode: 229,
+          bubbles: true,
+          cancelable: true,
+        });
+        input.dispatchEvent(event);
+        return [
+          event.keyCode,
+          event.defaultPrevented,
+          document.activeElement === input,
+          input.value,
+        ];
+      });
+    });
+    assert.deepEqual(finalKeys, Array(2).fill([229, false, true, "检索 示例 · C++"]));
     await hits.filter({ hasText: "C++" }).waitFor();
     await query.fill("Blue sky");
     await expectHits(3);
